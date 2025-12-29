@@ -339,6 +339,7 @@ if __name__ == "__main__":
 ```
 기존 FM은 그냥 인터넷 데이터 쓰면되는데, 이건 데이터 준비가 개 빡샐것 같은데? input image와 predict image가 같은것인가? text는 coco같은걸로 captioning하나? 의미 있는 LLM은 못만들것 같은데. 기존 LLM을 frozen해서 사용하나?
 ```
+
 <html><head></head><body><p>이 질문들이 <strong>VL-JEPA의 현실적인 약점과 포지션을 정확히 찌른 것</strong>들이라서, 감상이나 옹호 말고 <strong>엔지니어링/연구 관점에서 냉정하게</strong> 정리해볼게.</p><hr><h2>1) “데이터 준비가 개 빡셀 것 같다” → <strong>맞다. FM이랑 완전히 다른 게임</strong></h2><h3>기존 FM (LLM, VLM)</h3><ul><li><p>인터넷 텍스트, 이미지, 비디오</p></li><li><p>noisy해도 됨</p></li><li><p>likelihood 기반이므로 <strong>모든 토큰이 supervision</strong></p></li><li><p>데이터 품질보다 <strong>규모가 압도적으로 중요</strong></p></li></ul><h3>VL-JEPA</h3><ul><li><p><strong>input / target이 구조적으로 연결돼야 함</strong></p></li><li><p>masking을 해도 <strong>의미적으로 예측 가능</strong>해야 함</p></li><li><p>low-quality 데이터는 <strong>바로 collapse / trivial solution</strong>로 이어짐</p></li></ul><p>즉:</p><blockquote><p>VL-JEPA는 “인터넷 긁어오기”가 아니라<br>“world-consistent data”가 필요함</p></blockquote><p>그래서 데이터 준비 난이도는 <strong>FM보다 훨씬 높다</strong>.</p><hr><h2>2) input image와 predict image는 같은가?</h2><h3>기본 답</h3><p>👉 <strong>같다. 같은 이미지다.</strong></p><p>하지만 <strong>보는 방식이 다르다</strong>.</p>
 역할 | 입력
 -- | --
