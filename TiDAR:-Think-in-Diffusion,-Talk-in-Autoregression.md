@@ -1,209 +1,21 @@
 # Q
-
 ```
-이 논문 요약해줘. 자세한 알고리즘과 수도코드도 함깨 https://arxiv.org/abs/2511.08923
-```
-
-TiDAR (arXiv:2511.08923v1, 2025-11-12/13) 핵심은 “한 번의 forward 안에서” **AR용 joint(체인 factorization) logits**과 **diffusion용 marginal logits**을 동시에 뽑아, diffusion으로 병렬 draft하고 AR로 rejection sampling 하며 품질을 붙잡는 구조예요. ([[arXiv](https://arxiv.org/pdf/2511.08923)][1])
-아래는 챕터별로 “내가 놓치기 쉬운 포인트 + 알면 좋은 것” 위주로 정리한 내용입니다.
-
----
-
-## 1. Introduction에서 알면 좋은 포인트
-
-* 저자들이 문제를 시스템 관점으로 아주 명확히 정의합니다. AR decoding이 batch=1에서 **memory-bound**라서, 한 step에 토큰을 1개만 만들면 “가중치와 KV를 로드하고도 GPU 연산 밀도(throughput)를 못 채운다”는 주장이고, 이때 추가 토큰 슬롯은 latency가 거의 늘지 않는 구간이 있다고 실측합니다(“free token slots”). ([[arXiv](https://arxiv.org/pdf/2511.08923)][1])
-* diffusion LLM이 병렬 토큰을 한 step에 만들면 좋지만, 그 순간 토큰들이 **독립 가정** 쪽으로 기울어서 품질이 깨진다는 점을 수식으로 짚습니다. 특히 “k개를 한 번에 뽑으면 marginals의 곱이 되기 쉽다”는 포인트가 TiDAR 설계의 명분이 됩니다. ([[arXiv](https://arxiv.org/pdf/2511.08923)][1])
-* 결론적으로 목표는 “free token slots로 diffusion draft를 공짜에 가깝게 수행하면서도, 최종 샘플링은 AR joint로 보증”입니다. ([[arXiv](https://arxiv.org/pdf/2511.08923)][1])
-
----
-
-## 2. Background/Related Work에서 알면 좋은 포인트
-
-* TiDAR를 speculative decoding 계열로도 프레이밍하는데, Table 1에서 비교축을 두 개로 잡아요.
-
-  1. drafter가 base와 분리되어 있나, capacity가 충분한가
-  2. drafting이 verification과 **병렬**로 진행되나
-     여기서 TiDAR는 “같은 모델이면서 drafter capacity가 크고, draft와 verification을 병렬로 한다”를 강점으로 내세웁니다. ([[arXiv](https://arxiv.org/pdf/2511.08923)][1])
-* Apple MTP, EAGLE-3, DeepSeek-V3 등과 같이 “여러 토큰을 미리 제안”하는 축을 명시적으로 같은 표에 올려 비교합니다. ([[arXiv](https://arxiv.org/pdf/2511.08923)][1])
-
----
-
-## 3. Method 핵심 (가장 중요한 챕터)
-
-### 3.1 Diffusion-AR dual-mode backbone training
-
-핵심은 **한 모델, 한 forward에서 dual-mode가 가능**하도록 attention mask를 “prefix는 causal, 마지막 블록은 block-bidirectional”로 하이브리드화하는 것입니다. ([[arXiv](https://arxiv.org/html/2511.08923v1)][2])
-
-* Block Diffusion(인tra-block bi + inter-block causal)와 유사하지만, TiDAR는 **prefix 구간을 완전히 causal로 유지**해서
-
-  1. AR처럼 chain-factorized joint를 계산 가능
-  2. prefix에 대해 NTP(next token prediction) loss도 걸 수 있음(블록 bi-attn에서 생기는 label leakage를 피함)
-     이게 나중에 rejection sampling 품질 보증의 기반이 됩니다. ([[arXiv](https://arxiv.org/html/2511.08923v1)][2])
-
-#### 학습 objective에서 “알면 좋은 것”
-
-* TiDAR는 diffusion 파트를 “랜덤 마스킹” 대신 **full masking**으로 단순화합니다. 그래서 diffusion loss가 샘플마다 들쑥날쑥해지는 문제가 줄고, AR NTP loss와 **loss balancing이 쉬워진다**고 주장합니다. ([[arXiv](https://arxiv.org/pdf/2511.08923)][1])
-* 최종 목적함수는 AR CE와 diffusion CE를 섞은 형태로 제시합니다(둘 다 cross-entropy). ([[arXiv](https://arxiv.org/pdf/2511.08923)][1])
-
-### 3.2 Fully Parallelizable Self-Speculative Generation
-
-여기서 “한 forward에서 동시에 하는 일”이 정리됩니다. ([[arXiv](https://arxiv.org/pdf/2511.08923)][1])
-
-* 시작 step: prompt를 causal로 encode하고, 뒤에 붙인 mask 슬롯(블록)을 **bidirectional attention**으로 병렬 draft (diffusion marginal) ([[arXiv](https://arxiv.org/pdf/2511.08923)][1])
-* 이후 step:
-
-  1. 이전 step draft 토큰을, 현재 step에서 계산한 **AR joint logits**로 rejection sampling 하며 accept/reject
-  2. 동시에 다음 step을 위해 “accept 길이가 달라질 수 있는 모든 경우”를 커버하도록, diffusion marginal로 **pre-draft**를 병렬로 준비
-     이 아이디어를 Apple MTP에서 영감받았다고 직접 언급합니다. ([[arXiv](https://arxiv.org/pdf/2511.08923)][1])
-
-여기서 중요한 뉘앙스는, “diffusion이 제안한 토큰을 그대로 믿는 게 아니라, AR rejection sampling이 품질을 보증하는 핵심 장치”라는 점입니다. ([[arXiv](https://arxiv.org/pdf/2511.08923)][1])
-
-### 3.3 Training and inference optimization
-
-* inference에서 매 step마다 attention mask를 새로 만들지 않고, **큰 mask를 초기화해두고 slice**해서 쓴다고 합니다(Flex Attention 최적화). ([[arXiv](https://arxiv.org/pdf/2511.08923)][1])
-* Block Diffusion처럼 **exact KV cache**를 지원하고, reject된 토큰의 KV는 eviction 한다고 명시합니다. ([[arXiv](https://arxiv.org/pdf/2511.08923)][1])
-
----
-
-## 4. Experiments에서 “숫자로 기억할 만한 것”
-
-### 4.2 Generative task 결과 요지
-
-* 1.5B 근처에서 평균 **7.45 tokens/NFE**(forward 1번당 생성 토큰 수) 수준을 보고합니다. 8B에서는 **8.25 tokens/NFE**를 보고합니다. ([[arXiv](https://arxiv.org/html/2511.08923v1)][2])
-* diffusion LLM(Dream, Llada)과 내부 Block Diffusion 대비 품질과 효율이 더 낫다고 주장합니다. ([[arXiv](https://arxiv.org/html/2511.08923v1)][2])
-* “Trust AR vs Trust Diff” 모드가 있는데, 큰 모델에서는 diffusion 예측을 더 신뢰하는 쪽이 수학에서 이득이 있었다고 합니다. ([[arXiv](https://arxiv.org/html/2511.08923v1)][2])
-
-### 메인 claim
-
-* “AR 품질 gap을 닫으면서도 tokens/sec 기준 **4.71x ~ 5.91x** 더 빠르다”를 abstract/intro에서 강하게 주장합니다. ([[arXiv](https://arxiv.org/pdf/2511.08923)][1])
-
----
-
-## 5. Ablation/Analysis에서 놓치기 쉬운 포인트
-
-* “full mask 전략”이 단순한 구현 편의가 아니라, train-test discrepancy를 줄이고 diffusion loss를 더 풍부하게 만들어 품질과 효율 둘 다 개선한다고 강조합니다. ([[arXiv](https://arxiv.org/pdf/2511.08923)][1])
-* diffusion 계열에서 흔한 confidence/entropy 기반 dynamic decoding, left-to-right within-block 등과 비교해서 TiDAR의 draft+AR rejection 방식이 더 낫다고 테이블로 보여줍니다. ([[arXiv](https://arxiv.org/html/2511.08923v1)][2])
-
----
-
-## 6. Limitations에서 현실 체크
-
-* 학습 시 시퀀스에 mask 블록을 붙이므로 사실상 길이가 늘고, long context 확장 최적화는 future work로 남겨둡니다. ([[arXiv](https://arxiv.org/html/2511.08923v1)][2])
-* 시스템 최적화(커스텀 attention kernel, 스케줄링)가 더 들어가면 “free token slots”를 더 잘 쓸 수 있다고 합니다. ([[arXiv](https://arxiv.org/html/2511.08923v1)][2])
-
----
-
-# TiDAR 알고리즘 수도코드
-
-논문이 “Algorithm 1” 같은 박스로 명시적 수도코드를 싣지는 않아서, 본문 서술을 그대로 보존하는 수준에서 정리한 pseudocode예요(특히 rejection sampling 세부는 speculative decoding의 표준 rejection sampling 형태로 이해하면 됩니다). ([[arXiv](https://arxiv.org/pdf/2511.08923)][1])
-
-## A. Training (dual-mode, full-mask)
-
-```python
-# Inputs: token sequence x[0:S-1]
-# Hyper: block_size = B, loss_weight alpha in [0, 1]
-# Build a hybrid attention mask:
-#   - prefix tokens: causal attention
-#   - diffusion block (mask tokens): bidirectional within-block, can attend to prefix
-# Then compute two CE losses with different attention patterns/logit heads (conceptually)
-
-def tidar_train_step(x):
-    # 1) Prepare diffusion section as FULL masks
-    #    (paper: set all tokens in diffusion section to [MASK])
-    x_masked = concat(x_prefix, [MASK]*len(x_diff_section))
-
-    # 2) Forward once with structured mask -> get logits for:
-    #    - AR mode on clean tokens (chain-factorized joint)
-    #    - Diffusion mode on masked tokens (marginal predictions)
-    logits_ar, logits_diff = model_forward(x_masked, structured_attention_mask)
-
-    # 3) Loss
-    L_ar   = CE_next_token(logits_ar, targets=x[1:])          # NTP on causal prefix
-    L_diff = CE_masked_token(logits_diff, targets=x_diff_gt)  # predict true tokens for masked positions
-
-    # 4) Normalize/weight like in paper
-    L = (alpha * L_ar + L_diff) / (1.0 + alpha)
-    backprop(L)
+Blockwise Parallel Decoding for Deep Autoregressive Models 이해시켜줘. 인퍼런스시 어떻게 동작하는지 예제로 이해시켜줘 트레이닝도 예제로 이해시켜줘
 ```
 
-학습에서 “diffusion 섹션을 full mask로 둬서” diffusion loss term 수가 일정해지고, AR NTP와 밸런싱이 쉬워진다는 게 핵심 주장입니다. ([[arXiv](https://arxiv.org/pdf/2511.08923)][1])
+<html><head></head><body><p>좋은 논문을 정확히 짚었어.<br>**Blockwise Parallel Decoding (BPD)**는 사실상 **CAR의 “조상격”**인데, 왜 한계가 있었는지를 이해하면 네 설계가 왜 더 엘레강트한지도 바로 보인다.</p><p>아래는 <strong>완전히 예제 중심</strong>으로 설명할게.<br>수식은 최소화하고, <strong>인퍼런스가 실제로 어떻게 도는지</strong>부터 간다.</p><hr><h1>1. 문제 설정: 왜 blockwise decoding이 필요했나</h1><p>표준 AR decoding:</p><pre><code>y1 → y2 → y3 → y4 → ...
+</code></pre><ul><li><p>매 토큰마다 forward 1번</p></li><li><p>latency, HBM, KV cache 병목 심각</p></li></ul><p>아이디어:</p><blockquote><p>“다음 토큰들을 <strong>한 덩어리(block)</strong> 로 미리 예측할 수 없을까?”</p></blockquote><hr><h1>2. 핵심 아이디어 (한 줄)</h1><blockquote><p><strong>다음 B개의 토큰을 조건부로 “가정(hypothesis)”해서 한 번에 계산하고,<br>AR consistency를 만족하는 부분만 채택한다.</strong></p></blockquote><p>이미 여기서 TiDAR, speculative decoding, CAR의 냄새가 난다.</p><hr><h1>3. Inference 동작 방식 (예제로)</h1><h2>설정</h2><ul><li><p>block size B = 3</p></li><li><p>prefix:</p></li></ul><pre><code>"I like to eat"
+</code></pre><p>목표 continuation:</p><pre><code>"apples and bananas"
+</code></pre><hr><h2>Step 1. block hypothesis 생성 (중요)</h2><p>BPD는 <strong>block proposal model</strong>을 쓴다.<br>(보통은 <strong>같은 AR 모델을 재사용</strong>하거나, 작은 auxiliary head)</p><p>가정한 block:</p><pre><code>H = ["apples", "and", "bananas"]
+</code></pre><p>중요:</p><ul><li><p>이건 <strong>가정(hypothesis)</strong> 이지 확정 아님</p></li><li><p>AR consistency는 아직 보장 안 됨</p></li></ul><hr><h2>Step 2. block을 “한 번에” AR로 채점</h2><p>이게 BPD의 핵심 연산이다.</p><p>모델에 다음을 <strong>한 번의 forward</strong>로 넣는다:</p><pre><code>[I like to eat apples and bananas]
+</code></pre><p>그리고 causal mask로 logits를 얻는다:</p><ul><li><p>p("apples" | "I like to eat")</p></li><li><p>p("and" | "I like to eat apples")</p></li><li><p>p("bananas" | "I like to eat apples and")</p></li></ul><p>👉 <strong>teacher-forced AR scoring</strong></p><hr><h2>Step 3. longest AR-consistent prefix 선택</h2><p>예를 들어:</p>
+token | AR prob | accept?
+-- | -- | --
+apples | 높음 | ✅
+and | 높음 | ✅
+bananas | 낮음 | ❌
 
----
-
-## B. Inference (parallel diffusion drafting + AR rejection sampling in one forward)
-
-표기:
-
-* prefix: 이미 확정된 토큰들
-* prev_draft: 지난 step에서 diffusion으로 제안된 B개 토큰
-* next_masks: 다음 step을 위해 비워둔 B개 mask 슬롯
-
-```python
-def tidar_generate(prompt, B, max_new_tokens):
-    prefix = prompt_tokens(prompt)
-    kv_cache = empty_kv()
-
-    # Step 0: draft B tokens in diffusion mode (bidirectional block) after encoding prefix causally
-    prev_draft = diffusion_draft(prefix, kv_cache, B)
-
-    while len(prefix) < max_new_tokens:
-        # Build input partition for ONE forward:
-        #   [prefix | prev_draft | next_masks]
-        # with a structured attention mask so that:
-        #   - prefix and prev_draft can be scored in AR (causal) for joint distribution
-        #   - next_masks are predicted in diffusion (block-bidirectional) for all possible accept lengths
-        logits_ar, logits_diff = model_forward_with_cache(
-            prefix, prev_draft, next_masks=B, kv_cache=kv_cache, structured_mask="TiDAR"
-        )
-
-        # 1) AR rejection sampling to decide how many tokens from prev_draft to accept
-        #    Paper description: check drafts against AR joint distribution and rejectively sample.
-        accepted_len, accepted_tokens = ar_rejection_sample(
-            prefix, prev_draft, logits_ar
-        )
-
-        # Commit accepted tokens
-        prefix.extend(accepted_tokens)
-        kv_cache.commit_causal(prefix, accepted_tokens)
-
-        # If some drafted tokens are rejected, evict their KV
-        kv_cache.evict_rejected(draft_len=B, accepted_len=accepted_len)
-
-        # 2) Choose the matching pre-draft proposal for the next step,
-        #    conditioned on the accepted_len outcome.
-        #    (Paper: pre-draft for all possible outcomes; select the one corresponding to accepted prefix.)
-        prev_draft = select_next_draft_from_diffusion_logits(
-            logits_diff, accept_len=accepted_len, B=B
-        )
-
-    return detokenize(prefix)
-```
-
-mask 최적화 관련해서는 “큰 mask를 미리 만들고, prompt 길이에 맞게 slice”하는 방식이 appendix에 그림으로 나옵니다. ([[arXiv](https://arxiv.org/pdf/2511.08923)][1])
-
----
-
-# 네가 관심 가질 만한 “해석 포인트” 3개
-
-1. **identifiability 관점**
-   TiDAR는 diffusion 쪽의 “동시 생성에서 생기는 토큰 간 비합의”를 정면으로 없애려 하기보다, 그걸 **draft로 격하**시키고, AR rejection sampling을 “합의 메커니즘”으로 씁니다. 이게 네가 말한 chunk 내부 합의 문제를 시스템적으로 풀어낸 사례로 볼 수 있어요. ([[arXiv](https://arxiv.org/pdf/2511.08923)][1])
-
-2. **full mask는 생각보다 큰 결정**
-   많은 diffusion LM은 랜덤 마스킹 분포에 공을 들이는데, TiDAR는 아예 full mask로 가서 one-step diffusion draft를 정당화합니다. chunk 기반 실험에서도 “train-test 일치”를 위해 full mask류 트릭이 자주 필요한데, 이 논문은 그걸 매우 전면으로 끌어올렸어요. ([[arXiv](https://arxiv.org/pdf/2511.08923)][1])
-
-3. **CAR류 설계에 바로 적용 가능한 교훈**
-   TiDAR의 마인드셋은 “병렬 생성으로 생기는 불일치는 inevitability, 대신 품질 보증 경로를 따로 둔다”예요. CAR에서 plan B(상단 AR) 같은 안전장치가 왜 강한지에 대한 좋은 비교점이 됩니다(단, 여기서는 CAR로 억지 연결은 안 할게요).
-
----
-
-원하면 다음 단계로, 네가 고민 중인 “chunk 내부 identifiability를 수식으로 정의”를 TiDAR 식으로 재해석해서
-
-* “draft distribution”과 “verification distribution”을 분리한 identifiability 조건
-* entropy control이 대체물인지 보조물인지(대체는 어렵고 보조에 가깝다는 쪽으로)
-  이렇게 정리해볼 수도 있어요.
-
-[1]: https://arxiv.org/pdf/2511.08923 "TiDAR: Think in Diffusion, Talk in Autoregression"
-[2]: https://arxiv.org/html/2511.08923v1 "TiDAR: Think in Diffusion, Talk in Autoregression"
+<hr><h1>8. 왜 BPD를 꼭 알아야 하냐면</h1><p>BPD는 이렇게 말해준다:</p><blockquote><p>“blockwise decoding은<br><strong>proposal quality가 전부다</strong>.”</p></blockquote><p>그리고:</p><ul><li><p>proposal이 약하면</p></li><li><p>verifier가 아무리 강해도</p></li><li><p>speedup은 안 나온다.</p></li></ul><p>그래서:</p><ul><li><p>TiDAR는 proposal을 학습하려고 했고</p></li><li><p>CAR는 <strong>proposal이라는 개념 자체를 없애고</strong>,<br>chunk를 <strong>정식 생성 단위</strong>로 만든다.</p></li></ul><p>이게 진짜 차이다.</p><hr><h1>9. 한 문장 요약</h1><blockquote><p><strong>Blockwise Parallel Decoding은<br>“block 단위 AR scoring은 가능하다”는 걸 보여줬지만,<br>block을 잘 생성하는 법은 전혀 해결하지 못했다.<br>그래서 CAR가 자연스럽게 그 다음 단계다.</strong></p></blockquote><hr><p>다음으로 자연스럽게 이어질 질문은 이거다:</p><ul><li><p>“그럼 block proposal을 학습하면 해결되지 않나?”<br>→ TiDAR가 그 답이었고, 한계도 봤다.</p></li><li><p>“아예 block을 기본 생성 단위로 만들면?”<br>→ CAR.</p></li></ul><p>원하면 다음엔:</p><ul><li><p><strong>왜 naive block CE는 폭발하는지</strong></p></li><li><p><strong>chunk-level identifiability를 어떻게 정의할지</strong></p></li><li><p><strong>Plan B가 왜 필수 안전장치인지</strong></p></li></ul><p>이 중 하나 바로 들어가자.</p></body></html>
 
 # Q
 
@@ -420,6 +232,214 @@ def mtp_inference(x, K):
 
 [1]: https://arxiv.org/pdf/2507.11851 "Your LLM Knows the Future: Uncovering Its Multi-Token Prediction Potential"
 [2]: https://www.emergentmind.com/papers/2507.11851?utm_source=chatgpt.com "LLM Future: Multi-Token Prediction"
+
+
+# Q
+
+```
+이 논문 요약해줘. 자세한 알고리즘과 수도코드도 함깨 https://arxiv.org/abs/2511.08923
+```
+
+TiDAR (arXiv:2511.08923v1, 2025-11-12/13) 핵심은 “한 번의 forward 안에서” **AR용 joint(체인 factorization) logits**과 **diffusion용 marginal logits**을 동시에 뽑아, diffusion으로 병렬 draft하고 AR로 rejection sampling 하며 품질을 붙잡는 구조예요. ([[arXiv](https://arxiv.org/pdf/2511.08923)][1])
+아래는 챕터별로 “내가 놓치기 쉬운 포인트 + 알면 좋은 것” 위주로 정리한 내용입니다.
+
+---
+
+## 1. Introduction에서 알면 좋은 포인트
+
+* 저자들이 문제를 시스템 관점으로 아주 명확히 정의합니다. AR decoding이 batch=1에서 **memory-bound**라서, 한 step에 토큰을 1개만 만들면 “가중치와 KV를 로드하고도 GPU 연산 밀도(throughput)를 못 채운다”는 주장이고, 이때 추가 토큰 슬롯은 latency가 거의 늘지 않는 구간이 있다고 실측합니다(“free token slots”). ([[arXiv](https://arxiv.org/pdf/2511.08923)][1])
+* diffusion LLM이 병렬 토큰을 한 step에 만들면 좋지만, 그 순간 토큰들이 **독립 가정** 쪽으로 기울어서 품질이 깨진다는 점을 수식으로 짚습니다. 특히 “k개를 한 번에 뽑으면 marginals의 곱이 되기 쉽다”는 포인트가 TiDAR 설계의 명분이 됩니다. ([[arXiv](https://arxiv.org/pdf/2511.08923)][1])
+* 결론적으로 목표는 “free token slots로 diffusion draft를 공짜에 가깝게 수행하면서도, 최종 샘플링은 AR joint로 보증”입니다. ([[arXiv](https://arxiv.org/pdf/2511.08923)][1])
+
+---
+
+## 2. Background/Related Work에서 알면 좋은 포인트
+
+* TiDAR를 speculative decoding 계열로도 프레이밍하는데, Table 1에서 비교축을 두 개로 잡아요.
+
+  1. drafter가 base와 분리되어 있나, capacity가 충분한가
+  2. drafting이 verification과 **병렬**로 진행되나
+     여기서 TiDAR는 “같은 모델이면서 drafter capacity가 크고, draft와 verification을 병렬로 한다”를 강점으로 내세웁니다. ([[arXiv](https://arxiv.org/pdf/2511.08923)][1])
+* Apple MTP, EAGLE-3, DeepSeek-V3 등과 같이 “여러 토큰을 미리 제안”하는 축을 명시적으로 같은 표에 올려 비교합니다. ([[arXiv](https://arxiv.org/pdf/2511.08923)][1])
+
+---
+
+## 3. Method 핵심 (가장 중요한 챕터)
+
+### 3.1 Diffusion-AR dual-mode backbone training
+
+핵심은 **한 모델, 한 forward에서 dual-mode가 가능**하도록 attention mask를 “prefix는 causal, 마지막 블록은 block-bidirectional”로 하이브리드화하는 것입니다. ([[arXiv](https://arxiv.org/html/2511.08923v1)][2])
+
+* Block Diffusion(인tra-block bi + inter-block causal)와 유사하지만, TiDAR는 **prefix 구간을 완전히 causal로 유지**해서
+
+  1. AR처럼 chain-factorized joint를 계산 가능
+  2. prefix에 대해 NTP(next token prediction) loss도 걸 수 있음(블록 bi-attn에서 생기는 label leakage를 피함)
+     이게 나중에 rejection sampling 품질 보증의 기반이 됩니다. ([[arXiv](https://arxiv.org/html/2511.08923v1)][2])
+
+#### 학습 objective에서 “알면 좋은 것”
+
+* TiDAR는 diffusion 파트를 “랜덤 마스킹” 대신 **full masking**으로 단순화합니다. 그래서 diffusion loss가 샘플마다 들쑥날쑥해지는 문제가 줄고, AR NTP loss와 **loss balancing이 쉬워진다**고 주장합니다. ([[arXiv](https://arxiv.org/pdf/2511.08923)][1])
+* 최종 목적함수는 AR CE와 diffusion CE를 섞은 형태로 제시합니다(둘 다 cross-entropy). ([[arXiv](https://arxiv.org/pdf/2511.08923)][1])
+
+### 3.2 Fully Parallelizable Self-Speculative Generation
+
+여기서 “한 forward에서 동시에 하는 일”이 정리됩니다. ([[arXiv](https://arxiv.org/pdf/2511.08923)][1])
+
+* 시작 step: prompt를 causal로 encode하고, 뒤에 붙인 mask 슬롯(블록)을 **bidirectional attention**으로 병렬 draft (diffusion marginal) ([[arXiv](https://arxiv.org/pdf/2511.08923)][1])
+* 이후 step:
+
+  1. 이전 step draft 토큰을, 현재 step에서 계산한 **AR joint logits**로 rejection sampling 하며 accept/reject
+  2. 동시에 다음 step을 위해 “accept 길이가 달라질 수 있는 모든 경우”를 커버하도록, diffusion marginal로 **pre-draft**를 병렬로 준비
+     이 아이디어를 Apple MTP에서 영감받았다고 직접 언급합니다. ([[arXiv](https://arxiv.org/pdf/2511.08923)][1])
+
+여기서 중요한 뉘앙스는, “diffusion이 제안한 토큰을 그대로 믿는 게 아니라, AR rejection sampling이 품질을 보증하는 핵심 장치”라는 점입니다. ([[arXiv](https://arxiv.org/pdf/2511.08923)][1])
+
+### 3.3 Training and inference optimization
+
+* inference에서 매 step마다 attention mask를 새로 만들지 않고, **큰 mask를 초기화해두고 slice**해서 쓴다고 합니다(Flex Attention 최적화). ([[arXiv](https://arxiv.org/pdf/2511.08923)][1])
+* Block Diffusion처럼 **exact KV cache**를 지원하고, reject된 토큰의 KV는 eviction 한다고 명시합니다. ([[arXiv](https://arxiv.org/pdf/2511.08923)][1])
+
+---
+
+## 4. Experiments에서 “숫자로 기억할 만한 것”
+
+### 4.2 Generative task 결과 요지
+
+* 1.5B 근처에서 평균 **7.45 tokens/NFE**(forward 1번당 생성 토큰 수) 수준을 보고합니다. 8B에서는 **8.25 tokens/NFE**를 보고합니다. ([[arXiv](https://arxiv.org/html/2511.08923v1)][2])
+* diffusion LLM(Dream, Llada)과 내부 Block Diffusion 대비 품질과 효율이 더 낫다고 주장합니다. ([[arXiv](https://arxiv.org/html/2511.08923v1)][2])
+* “Trust AR vs Trust Diff” 모드가 있는데, 큰 모델에서는 diffusion 예측을 더 신뢰하는 쪽이 수학에서 이득이 있었다고 합니다. ([[arXiv](https://arxiv.org/html/2511.08923v1)][2])
+
+### 메인 claim
+
+* “AR 품질 gap을 닫으면서도 tokens/sec 기준 **4.71x ~ 5.91x** 더 빠르다”를 abstract/intro에서 강하게 주장합니다. ([[arXiv](https://arxiv.org/pdf/2511.08923)][1])
+
+---
+
+## 5. Ablation/Analysis에서 놓치기 쉬운 포인트
+
+* “full mask 전략”이 단순한 구현 편의가 아니라, train-test discrepancy를 줄이고 diffusion loss를 더 풍부하게 만들어 품질과 효율 둘 다 개선한다고 강조합니다. ([[arXiv](https://arxiv.org/pdf/2511.08923)][1])
+* diffusion 계열에서 흔한 confidence/entropy 기반 dynamic decoding, left-to-right within-block 등과 비교해서 TiDAR의 draft+AR rejection 방식이 더 낫다고 테이블로 보여줍니다. ([[arXiv](https://arxiv.org/html/2511.08923v1)][2])
+
+---
+
+## 6. Limitations에서 현실 체크
+
+* 학습 시 시퀀스에 mask 블록을 붙이므로 사실상 길이가 늘고, long context 확장 최적화는 future work로 남겨둡니다. ([[arXiv](https://arxiv.org/html/2511.08923v1)][2])
+* 시스템 최적화(커스텀 attention kernel, 스케줄링)가 더 들어가면 “free token slots”를 더 잘 쓸 수 있다고 합니다. ([[arXiv](https://arxiv.org/html/2511.08923v1)][2])
+
+---
+
+# TiDAR 알고리즘 수도코드
+
+논문이 “Algorithm 1” 같은 박스로 명시적 수도코드를 싣지는 않아서, 본문 서술을 그대로 보존하는 수준에서 정리한 pseudocode예요(특히 rejection sampling 세부는 speculative decoding의 표준 rejection sampling 형태로 이해하면 됩니다). ([[arXiv](https://arxiv.org/pdf/2511.08923)][1])
+
+## A. Training (dual-mode, full-mask)
+
+```python
+# Inputs: token sequence x[0:S-1]
+# Hyper: block_size = B, loss_weight alpha in [0, 1]
+# Build a hybrid attention mask:
+#   - prefix tokens: causal attention
+#   - diffusion block (mask tokens): bidirectional within-block, can attend to prefix
+# Then compute two CE losses with different attention patterns/logit heads (conceptually)
+
+def tidar_train_step(x):
+    # 1) Prepare diffusion section as FULL masks
+    #    (paper: set all tokens in diffusion section to [MASK])
+    x_masked = concat(x_prefix, [MASK]*len(x_diff_section))
+
+    # 2) Forward once with structured mask -> get logits for:
+    #    - AR mode on clean tokens (chain-factorized joint)
+    #    - Diffusion mode on masked tokens (marginal predictions)
+    logits_ar, logits_diff = model_forward(x_masked, structured_attention_mask)
+
+    # 3) Loss
+    L_ar   = CE_next_token(logits_ar, targets=x[1:])          # NTP on causal prefix
+    L_diff = CE_masked_token(logits_diff, targets=x_diff_gt)  # predict true tokens for masked positions
+
+    # 4) Normalize/weight like in paper
+    L = (alpha * L_ar + L_diff) / (1.0 + alpha)
+    backprop(L)
+```
+
+학습에서 “diffusion 섹션을 full mask로 둬서” diffusion loss term 수가 일정해지고, AR NTP와 밸런싱이 쉬워진다는 게 핵심 주장입니다. ([[arXiv](https://arxiv.org/pdf/2511.08923)][1])
+
+---
+
+## B. Inference (parallel diffusion drafting + AR rejection sampling in one forward)
+
+표기:
+
+* prefix: 이미 확정된 토큰들
+* prev_draft: 지난 step에서 diffusion으로 제안된 B개 토큰
+* next_masks: 다음 step을 위해 비워둔 B개 mask 슬롯
+
+```python
+def tidar_generate(prompt, B, max_new_tokens):
+    prefix = prompt_tokens(prompt)
+    kv_cache = empty_kv()
+
+    # Step 0: draft B tokens in diffusion mode (bidirectional block) after encoding prefix causally
+    prev_draft = diffusion_draft(prefix, kv_cache, B)
+
+    while len(prefix) < max_new_tokens:
+        # Build input partition for ONE forward:
+        #   [prefix | prev_draft | next_masks]
+        # with a structured attention mask so that:
+        #   - prefix and prev_draft can be scored in AR (causal) for joint distribution
+        #   - next_masks are predicted in diffusion (block-bidirectional) for all possible accept lengths
+        logits_ar, logits_diff = model_forward_with_cache(
+            prefix, prev_draft, next_masks=B, kv_cache=kv_cache, structured_mask="TiDAR"
+        )
+
+        # 1) AR rejection sampling to decide how many tokens from prev_draft to accept
+        #    Paper description: check drafts against AR joint distribution and rejectively sample.
+        accepted_len, accepted_tokens = ar_rejection_sample(
+            prefix, prev_draft, logits_ar
+        )
+
+        # Commit accepted tokens
+        prefix.extend(accepted_tokens)
+        kv_cache.commit_causal(prefix, accepted_tokens)
+
+        # If some drafted tokens are rejected, evict their KV
+        kv_cache.evict_rejected(draft_len=B, accepted_len=accepted_len)
+
+        # 2) Choose the matching pre-draft proposal for the next step,
+        #    conditioned on the accepted_len outcome.
+        #    (Paper: pre-draft for all possible outcomes; select the one corresponding to accepted prefix.)
+        prev_draft = select_next_draft_from_diffusion_logits(
+            logits_diff, accept_len=accepted_len, B=B
+        )
+
+    return detokenize(prefix)
+```
+
+mask 최적화 관련해서는 “큰 mask를 미리 만들고, prompt 길이에 맞게 slice”하는 방식이 appendix에 그림으로 나옵니다. ([[arXiv](https://arxiv.org/pdf/2511.08923)][1])
+
+---
+
+# 네가 관심 가질 만한 “해석 포인트” 3개
+
+1. **identifiability 관점**
+   TiDAR는 diffusion 쪽의 “동시 생성에서 생기는 토큰 간 비합의”를 정면으로 없애려 하기보다, 그걸 **draft로 격하**시키고, AR rejection sampling을 “합의 메커니즘”으로 씁니다. 이게 네가 말한 chunk 내부 합의 문제를 시스템적으로 풀어낸 사례로 볼 수 있어요. ([[arXiv](https://arxiv.org/pdf/2511.08923)][1])
+
+2. **full mask는 생각보다 큰 결정**
+   많은 diffusion LM은 랜덤 마스킹 분포에 공을 들이는데, TiDAR는 아예 full mask로 가서 one-step diffusion draft를 정당화합니다. chunk 기반 실험에서도 “train-test 일치”를 위해 full mask류 트릭이 자주 필요한데, 이 논문은 그걸 매우 전면으로 끌어올렸어요. ([[arXiv](https://arxiv.org/pdf/2511.08923)][1])
+
+3. **CAR류 설계에 바로 적용 가능한 교훈**
+   TiDAR의 마인드셋은 “병렬 생성으로 생기는 불일치는 inevitability, 대신 품질 보증 경로를 따로 둔다”예요. CAR에서 plan B(상단 AR) 같은 안전장치가 왜 강한지에 대한 좋은 비교점이 됩니다(단, 여기서는 CAR로 억지 연결은 안 할게요).
+
+---
+
+원하면 다음 단계로, 네가 고민 중인 “chunk 내부 identifiability를 수식으로 정의”를 TiDAR 식으로 재해석해서
+
+* “draft distribution”과 “verification distribution”을 분리한 identifiability 조건
+* entropy control이 대체물인지 보조물인지(대체는 어렵고 보조에 가깝다는 쪽으로)
+  이렇게 정리해볼 수도 있어요.
+
+[1]: https://arxiv.org/pdf/2511.08923 "TiDAR: Think in Diffusion, Talk in Autoregression"
+[2]: https://arxiv.org/html/2511.08923v1 "TiDAR: Think in Diffusion, Talk in Autoregression"
 
 
 # Q
