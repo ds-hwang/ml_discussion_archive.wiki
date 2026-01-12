@@ -31,10 +31,12 @@ Defeating the Training-Inference Mismatch via FP16 https://arxiv.org/pdf/2510.26
 
 ### BF16 vs FP16
 
+
 | 포맷       | Exponent Bits | Mantissa Bits | 특징                                |
 | -------- | ------------- | ------------- | --------------------------------- |
 | **BF16** | 8             | 7             | 넓은 dynamic range, 낮은 유효 precision |
 | **FP16** | 5             | **10**        | 좁은 range, **높은 정밀도**              |
+
 
 * BF16은 **큰 dynamic range 덕에 pre-training에서는 유리**하지만, 적은 mantissa bits 때문에 작은 rounding 차이가 누적되고, 여러 엔진 사이에서 수치적 drift가 발생함. ([[arXiv](https://arxiv.org/abs/2510.26788?utm_source=chatgpt.com)][1])
 * 반대로 FP16은 mantissa bits가 더 많아서 **숫자 차이가 적고 training vs inference output이 훨씬 더 일치함** → training-inference mismatch가 기하급수적으로 감소함. ([[LinkedIn](https://www.linkedin.com/posts/sanket758_defeating-the-traininginference-mismatch-activity-7394467360755060736-OmgA?utm_source=chatgpt.com)][3])
@@ -162,10 +164,12 @@ fp16 range가 그것을 충분히 커버한다면, 이론적으로는 말이 되
 ```
 
 <html><head></head><body><p>요약부터 정확히 말하면:</p><p><strong>이 논문의 주장 범위 안에서는</strong></p><blockquote><p><strong>BF16으로 train+infer 하는 것보다, FP16으로 train+infer 하는 것이 RL fine-tuning에서는 더 낫다</strong><br>가 맞다.<br>다만 <strong>“언제나, 모든 학습에서”는 아니다</strong>. 전제와 한계를 분명히 봐야 한다.</p></blockquote><p>아래를 순서대로 보자.</p><hr><h2>1️⃣ “대학에서 이 정도 실험 가능했을까?” — 신뢰성 판단</h2><p>이 논문이 비교적 <strong>믿을 만한 이유</strong>와 <strong>조심해야 할 이유</strong>를 분리해서 보자.</p><h3>✔️ 신뢰 쪽 근거</h3><ul><li><p>이건 <strong>새 알고리즘</strong>이 아니라 <strong>precision switch</strong>다<br>→ hidden trick 가능성 낮음</p></li><li><p>효과가 <strong>qualitative</strong>가 아니라 <strong>quantitative</strong><br>→ “mismatch 24× 감소”, reward curve 안정화 등</p></li><li><p>여러 RL 알고리즘(GRPO/PPO류), 여러 모델에서 <strong>일관된 방향성</strong></p></li><li><p>주장 메커니즘이 <strong>수치해석적으로 명확</strong>함<br>→ “mantissa bits → logit rounding → sampling divergence”</p></li></ul><p>이건 <strong>small-scale에서도 관찰 가능한 현상</strong>이다.<br>대학 환경에서도 충분히 “방향성” 검증 가능.</p><h3>⚠️ 조심해야 할 점</h3><ul><li><p><strong>pretraining</strong>에 대한 주장 아님</p></li><li><p><strong>very deep / very wide MoE</strong>에서 overflow corner case는 충분히 커버 못했을 가능성</p></li><li><p>TPU vs GPU 차이, kernel 차이, fused op 차이까지 완전 통제했는지는 불명</p></li></ul><p>👉 결론:<br><strong>RL fine-tuning phase에 한정하면, 신뢰 가능한 주장</strong><br><strong>pretraining까지 일반화하면 위험</strong></p><hr><h2>2️⃣ BF16 vs FP16: 숫자 범위 정확히 보자</h2><h3>Floating-point format</h3>
+
 Format | Exponent | Mantissa | Max | Min normal
 -- | -- | -- | -- | --
 FP16 | 5 | 10 | ~6.55 × 10⁴ | ~6.1 × 10⁻⁵
 BF16 | 8 | 7 | ~3.39 × 10³⁸ | ~1.18 × 10⁻³⁸
+
 
 <p>핵심:</p><ul><li><p><strong>BF16 = range monster, precision poor</strong></p></li><li><p><strong>FP16 = precision good, range narrow</strong></p></li></ul><hr><h2>3️⃣ LLM 파라미터와 activation의 실제 range</h2><p>이게 제일 중요한 포인트다.</p><h3>3.1 파라미터 (weights)</h3><p>LLM에서 (LayerNorm, RMSNorm 이후 기준):</p><ul><li><p>대부분 weight 값:</p><pre><code>|W| ∈ [1e-3, 1e-1]
 </code></pre></li><li><p>아주 큰 outlier도:</p><pre><code>|W| ≲ O(1)
