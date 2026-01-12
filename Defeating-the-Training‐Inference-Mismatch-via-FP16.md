@@ -1,3 +1,5 @@
+[Defeating the Training-Inference Mismatch via FP16](https://arxiv.org/pdf/2510.26788)
+
 # Q
 
 ```
