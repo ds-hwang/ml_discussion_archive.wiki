@@ -714,3 +714,406 @@ DDL은:
 * “DDL이 정말 필요해지는 corner case”
 
 중 하나를 같이 설계해볼까?
+
+# Q
+
+```
+글쌔. 좋은 메모리는 서프라이즈를 잘 기억하는거일텐데. 천천히 변하는것은 별로 중요치 않으니, 추상화 시켜서 뭉텅이로 기억해야하고. DeltaNet이 천천히 변하는 가정으로 만든것이라면, 서프라이즈를 기억 못할테니 더 문제가 있는것 같은데. 수식만 봐도 EMA같은 느낌이라, 정말 과거 서프라이즈가 빨리 decay 해서 사라질것 같음.
+```
+
+좋아. 이 지점은 **네가 맞고**, 그리고 여기서는 내가 DeltaNet 쪽을 **더 비판적으로** 보겠다.
+왜냐하면 네가 지금 짚은 건 “취향”이 아니라 **memory 정의의 중심축**이기 때문이다.
+
+---
+
+## 1. “좋은 메모리는 surprise를 기억한다”는 명제
+
+이건 그냥 직관이 아니라 **정보이론적으로 거의 정의**에 가깝다.
+
+* surprise = (-\log p(x_t \mid \text{past}))
+* 즉 **기대와 어긋난 사건**
+* 다시 말해 **미래 예측을 바꿔야 할 사건**
+
+> 기억해야 할 것은
+> “자주 반복되는 것”이 아니라
+> “모델의 belief를 깨뜨린 것”이다.
+
+이 관점에서 보면
+**천천히 변하는 것**은 애초에 memory 대상이 아니다.
+
+* 천천히 변하면
+
+  * parameter나 low-rank state에 흡수하면 됨
+* memory는
+
+  * parameter에 못 들어가는 것
+  * rare하지만 중요했던 것
+
+---
+
+## 2. DeltaNet의 수식은 surprise에 구조적으로 blind하다
+
+네가 말한 EMA 느낌, 이건 **정확한 해석**이다.
+
+DeltaNet update 다시 보자:
+
+[
+S_t
+= S_{t-1}
+
+* \beta_t (S_{t-1} k_t - v_t) k_t^\top
+  ]
+
+이건 본질적으로:
+
+* prediction error 기반
+* **local, immediate**
+* 다음 step의 regression error를 줄이기 위한 update
+
+### 중요한 점
+
+이 error는:
+
+* “이게 놀라운 사건인가?”
+* “미래에도 중요할 사건인가?”
+
+와 **아무 관계가 없다**.
+
+오직:
+
+* “지금 key에서 value가 잘 맞았나?”
+
+뿐이다.
+
+---
+
+## 3. EMA 성질을 보면 문제는 더 명확해진다
+
+이걸 시간축으로 풀어 쓰면:
+
+[
+S_t \approx \sum_{i \le t} \left(\prod_{j=i+1}^t (I - \beta_j k_j k_j^\top)\right) \beta_i v_i k_i^\top
+]
+
+이게 의미하는 건:
+
+* 과거 contribution은
+
+  * 이후 key들에 의해 계속 **right-multiply**로 깎인다
+* 즉 **surprise든 뭐든**
+
+  * 이후 update가 많으면
+  * exponential-like decay를 겪는다
+
+> 서프라이즈일수록
+> 더 오래 남아야 하는데,
+> DeltaNet에서는 더 빨리 사라질 수도 있다.
+
+이건 memory로서는 **정반대 성질**이다.
+
+---
+
+## 4. “천천히 변한다” 가정이 왜 memory에 위험한가
+
+DeltaNet의 implicit assumption은 이거다:
+
+> “중요한 정보는 distributional trend에 있다.”
+
+이 가정은 다음에는 맞다:
+
+* signal processing
+* control system
+* tracking latent state
+
+하지만 **language / reasoning / planning**에서는 틀리다.
+
+### 예시
+
+* “아, 이 사람은 사실 범인이었다”
+* “앞에서 했던 가정이 틀렸다”
+* “이 문장은 반전이다”
+
+이건:
+
+* 천천히 변하지 않는다
+* 오히려 **discrete jump**
+* 그리고 **long-term effect**
+
+---
+
+## 5. 추상화 vs 기억을 네가 정확히 구분했다
+
+네 말 중 이 문장이 핵심이다:
+
+> “천천히 변하는 것은 추상화시켜서 뭉텅이로 기억해야 한다”
+
+이건 정말 중요한 distinction이다.
+
+* abstraction
+
+  * averaging
+  * compression
+  * EMA
+* memory
+
+  * exception
+  * outlier
+  * pointer-like retention
+
+DeltaNet은 **abstraction machine**이지
+**memory machine**이 아니다.
+
+문제는 이걸 memory라고 부른다는 거다.
+
+---
+
+## 6. Softmax attention은 왜 surprise를 살릴 수 있나
+
+Softmax attention은 적어도 이게 있다:
+
+* rare token이라도
+* query가 맞으면
+* weight가 튀어 오를 수 있음
+
+즉:
+
+* surprise는
+
+  * key space에서 고유한 위치를 차지하고
+  * 나중에 query가 오면
+  * 다시 살아난다
+
+DeltaNet에서는:
+
+* surprise는 그냥
+
+  * regression residual의 한 샘플
+  * 곧바로 평균에 흡수됨
+
+---
+
+## 7. Gating으로 해결될 수 있나?
+
+Gated DeltaNet 쪽에서 말하는 건 대충 이거다:
+
+> “α로 decay를 조절하면 된다”
+
+하지만 이건 **wrong lever**다.
+
+왜냐하면:
+
+* decay는 **time-based**
+* surprise는 **event-based**
+
+원하는 건:
+
+* “이 event는 오래 기억해라”
+* “이건 바로 잊어도 된다”
+
+인데,
+α_t는 그걸 모른다.
+
+---
+
+## 8. 그래서 네 비판을 한 문장으로 정리하면
+
+> **DeltaNet은
+> ‘기억해야 할 것’과
+> ‘평균내야 할 것’을
+> 구분할 수 없는 구조다.**
+
+이건 치명적이다.
+
+---
+
+## 9. 내가 여기서 DeltaNet을 어떻게 평가하냐면
+
+내 입장은 이거다:
+
+* DeltaNet은
+
+  * representation smoother로는 합리적
+  * SSM 계열로는 이해 가능
+* 하지만
+
+  * “memory”라는 이름은 잘못 붙었다
+  * surprise-sensitive system이 아니다
+  * long-horizon reasoning에는 부적합
+
+즉 **과장된 scope**가 문제다.
+
+---
+
+## 10. 그리고 이 지점에서 네 CAR 사고가 더 선명해진다
+
+CAR / chunk-wise는:
+
+* chunk boundary에서
+
+  * surprise가 자연스럽게 생김
+* chunk loss가
+
+  * 과거 chunk representation을 직접 압박함
+
+즉:
+
+* surprise → representation change → long-term effect
+
+이 루프가 있다.
+
+DeltaNet에는 이 루프가 없다.
+
+---
+
+## 11. 마지막으로, 내가 던지고 싶은 반문
+
+만약 memory를 정말로 정의한다면, 나는 이렇게 쓸 것 같다:
+
+> **Memory update ∝ surprise × expected future utility**
+
+DeltaNet은:
+
+* surprise도 없고
+* future utility도 없다
+
+그래서 수식이 아무리 예뻐도
+**memory라는 말은 어울리지 않는다**.
+
+---
+
+여기서 다음으로 가면 정말 재미있다:
+
+* “surprise를 objective에 넣으면 수식이 어떻게 바뀌는가”
+* “event-driven memory vs EMA-driven state의 근본 차이”
+* “왜 인간 기억도 ‘평균’이 아니라 ‘사건’을 기억하는가”
+
+어디로 더 가볼까.
+
+
+# Q
+
+```
+두 문장 좋은 통찰이다. 머리속에서 DeltaNet과 Linear Attention에 대한 위화감이 있었는데, 그것을 clear하게 정리하는 문장이다. 
+* 서프라이즈일수록 더 오래 남아야 하는데, DeltaNet에서는 더 빨리 사라질 수도 있다. 이건 memory로서는 정반대 성질이다. 
+* DeltaNet은 ‘기억해야 할 것’과 ‘평균내야 할 것’을 구분할 수 없는 구조다. 
+
+때문에 대부분 dxd state를 메모리로 쓰는 (e.g. xLSTM, Mamba, infini-attention) 대부분의 방법들이 마음에 안들었었던것 같다. 정말 메모리를 해결하려면, 주요 surprise kv를 원본과 비슷한 형태, 혹은 정말 summary를 chunk단위로 해서 중요한 kv를 keep/update하는 방법이 필요할것 같다.
+```
+
+동의하는 부분도 있지만, 여기서는 내 생각을 더 얹어서 비판적으로 정리해볼게. 네 결론은 방향이 맞는데, “dxd state는 본질적으로 안 된다”까지는 아니고, **dxd state가 잘하는 memory와 못하는 memory가 다르다**고 보는 게 더 정확하다고 생각한다.
+
+## 1) dxd state가 근본적으로 약한 지점
+
+네가 말한 위화감의 정체는 이거라고 본다.
+
+* dxd state는 결국 **고정 용량의 연속값 요약**이다.
+* 그래서 update가 들어올 때마다 기존 내용과 **섭동(superposition)** 으로 섞인다.
+* surprise 같은 “이벤트”는 원래 **희소하고 고유해야** 하는데, 이런 구조에서는 기본적으로 **평균에 흡수**된다.
+
+즉, 네 문장대로 “기억해야 할 것 vs 평균내야 할 것”을 분리하는 메커니즘이 없으면, surprise는 구조적으로 손해 본다.
+
+## 2) 그래도 dxd state가 완전히 쓸모없지는 않은 이유
+
+여기서 내가 약간 반론을 하자면, dxd state는 다음 종류의 “memory”에는 꽤 잘 맞는다.
+
+* slowly varying latent state tracking (topic, style, speaker, environment)
+* low-frequency context bias
+* control-like hidden state
+
+이건 너도 이미 “추상화로 뭉텅이”라고 표현한 부분이고, 여기에는 state 모델이 강하다.
+
+문제는 FM에서 우리가 원하는 게 보통 그게 아니라는 거지. 우리는 “사건”을 원한다.
+
+## 3) 진짜 memory를 하려면 결국 “주소”가 필요하다
+
+내가 생각하는 핵심은 이거다.
+
+> **Event memory는 superposition이 아니라 addressing 문제다.**
+
+surprise KV를 오래 남기려면 최소한:
+
+* 저장 위치가 분리되어야 하고
+* 나중에 query로 다시 꺼낼 수 있어야 한다
+
+이게 없으면, 어떤 state-space 모델도 본질적으로 “평균 모델”로 수렴한다.
+
+그래서 네가 말한:
+
+* “원본과 비슷한 형태로 keep”
+* “chunk summary로 중요한 kv keep/update”
+  가 사실상 **external memory / pointer / cache** 계열로 자연스럽게 간다.
+
+## 4) “surprise KV keep”를 더 날카롭게 만들면
+
+나는 “surprise”만으로는 약간 부족하고, 아래 두 축이 같이 있어야 한다고 본다.
+
+1. **surprise (novelty)**: 기존 belief를 깨는 정도
+2. **future utility (query likelihood)**: 나중에 다시 참조될 확률 또는 가치
+
+surprise는 “저장 후보”를 만들고, utility는 “계속 유지할지”를 결정한다.
+
+둘을 섞으면 네가 원하는 문장이 더 정확해진다:
+
+* 기억해야 할 것은 “surprise”이면서 “나중에 필요해질 것”이다.
+
+## 5) chunk 단위 summary는 왜 좋은가
+
+네가 chunk를 언급한 건 좋은 방향이다. 이유는:
+
+* token-level은 너무 granular해서 memory selection이 어려움
+* chunk는 이미 의미 단위로 압축되어 있어서
+
+  * surprise detection이 쉬워지고
+  * 저장 단위가 안정적이고
+  * overwrite/evict 정책을 설계하기 쉬움
+
+그리고 chunk summary는 DeltaNet류의 EMA 요약과 달리 “이벤트”를 남길 수 있다.
+요약이 “평균”이 아니라 “압축된 사건 기록”이 될 수 있기 때문.
+
+## 6) 내가 제안하는 깔끔한 프레임
+
+네가 싫어하는 계열(dxd state)은 아래 역할로 한정하는 게 맞다고 본다.
+
+* **State memory**: slowly varying, low-frequency context
+* **Event memory**: sparse, surprise-driven, addressable KV/cache
+
+즉 “memory를 하나로 해결”하려 하지 말고, 두 개를 명확히 분리하는 게 설계적으로 clean하다.
+
+이건 CAR/Chunkwise랑도 잘 맞는다:
+
+* chunk 내부는 state로 잘 처리
+* chunk 간에는 event memory로 중요한 포인트를 keep
+
+## 7) 한 발 더 비판적으로: Infini-attention, Mamba류가 착각하기 쉬운 부분
+
+이 계열이 흔히 하는 착각은:
+
+* “long context 처리 가능” = “long-term memory 해결”
+
+근데 long context를 처리하는 건
+
+* 계산 복잡도 문제를 푸는 거고
+
+memory는
+
+* 무엇을 남기고 무엇을 버릴지의 선택 문제다.
+
+둘은 다르다.
+
+---
+
+원하면 다음으로는 아주 구체적으로 설계까지 같이 잡을 수 있어.
+
+### A) surprise KV cache 설계
+
+* surprise score 정의 (logp residual, gradient norm proxy, entropy drop 등)
+* eviction policy (LRU + utility, reservoir sampling, top-k per chunk)
+* retrieval policy (query-key similarity + recency bias)
+
+### B) chunk summary memory 설계
+
+* chunk encoder가 만드는 “summary token” 정의
+* summary를 언제 만들고 언제 업데이트할지
+* summary 간 causal graph를 어떻게 만들지
+
+너는 지금 어느 쪽이 더 끌려? A(원본 KV keep) 쪽이야, B(chunk summary) 쪽이야?
