@@ -1,4 +1,4 @@
-[https://www.facebook.com/seungjoon.choi/posts/pfbid07K97Ve6mmg36rjJfoJYiU4R4K56uxwFE3r2bsAfaGq3UFxnsn4Pd7tYo9Houoyygl](https://www.facebook.com/seungjoon.choi/posts/pfbid07K97Ve6mmg36rjJfoJYiU4R4K56uxwFE3r2bsAfaGq3UFxnsn4Pd7tYo9Houoyygl)
+[ALife 2025 키노트 강연 — 헥터 제닐 (Hector Zenil)](https://www.facebook.com/seungjoon.choi/posts/pfbid07K97Ve6mmg36rjJfoJYiU4R4K56uxwFE3r2bsAfaGq3UFxnsn4Pd7tYo9Houoyygl)
 
 ALife 2025 키노트 강연 — 헥터 제닐 (Hector Zenil)
 🐚 도입 및 소개
