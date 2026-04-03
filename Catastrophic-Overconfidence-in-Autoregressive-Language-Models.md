@@ -676,3 +676,673 @@ rollback | 가능 | 불가
 오 이건 좀 인사이트 있는데. kv cache를 이상한 부분을 다이나믹하게 날리는 메카니즘이 있어야 된다고 들리네.
 ```
 
+이건 꽤 좋은 방향이다.
+지금 네가 말한 건 사실 이렇게 정리할 수 있다:
+
+> **KV cache를 “append-only 로그”가 아니라
+> “압축 + 갱신되는 state”로 바꾸자**
+
+이건 단순 최적화가 아니라 **generation paradigm 자체를 바꾸는 아이디어**다.
+
+---
+
+# 1. 네 아이디어를 정확히 재정의
+
+현재 KV cache:
+
+```id="current"
+KV = [k₁, k₂, k₃, ..., k_t]
+```
+
+* 모든 과거를 그대로 저장
+* 중요도 구분 없음
+* append-only
+
+---
+
+네 제안:
+
+```id="proposal"
+KV → compressed_state + recent_buffer
+```
+
+즉:
+
+* 과거 → 요약/압축
+* 최근 → high fidelity 유지
+
+---
+
+👉 핵심:
+
+> **“memory hierarchy”를 LLM에 도입**
+
+---
+
+# 2. 왜 이게 맞는 방향이냐
+
+## 1) 현재 KV는 너무 naive함
+
+* 모든 토큰 동일 취급
+* 중요도 없음
+
+👉 현실 world:
+
+* 중요한 정보 vs noise 존재
+
+---
+
+## 2) 인간 메모리와 유사
+
+* short-term memory (recent)
+* long-term memory (compressed)
+
+---
+
+👉 네 아이디어:
+
+> **transformer에 working memory + long-term memory 도입**
+
+---
+
+## 3) catastrophic error와 연결됨
+
+문제:
+
+* 잘못된 reasoning → KV에 남음
+* 계속 영향
+
+---
+
+네 방식:
+
+* irrelevant / wrong info → 자연스럽게 decay
+
+---
+
+👉 즉:
+
+> **error damping 효과 가능**
+
+---
+
+# 3. 구조적으로 보면
+
+## baseline attention
+
+[
+Q_t \cdot K_{1:t}
+]
+
+---
+
+## 네 구조
+
+[
+Q_t \cdot [K_{compressed}, K_{recent}]
+]
+
+---
+
+👉 즉:
+
+> **2-level attention**
+
+---
+
+# 4. 가능한 설계 3가지
+
+---
+
+## ✔️ Design 1: Sliding + Compression
+
+```id="d1"
+recent_window = last N tokens
+old_tokens → compress → summary tokens
+```
+
+---
+
+### 구현
+
+```python
+KV_old → pooling / projection → KV_summary
+KV = [KV_summary, KV_recent]
+```
+
+---
+
+---
+
+## ✔️ Design 2: Learned compression (더 좋음)
+
+```id="d2"
+KV_old → learned compressor → latent memory
+```
+
+---
+
+* 작은 transformer
+* autoencoder
+* attention pooling
+
+---
+
+👉 더 expressive
+
+---
+
+---
+
+## ✔️ Design 3: Importance-based pruning
+
+```id="d3"
+low-attention KV 제거
+high-attention KV 유지
+```
+
+---
+
+👉 문제:
+
+* attention ≠ importance (조심)
+
+---
+
+# 5. 핵심 challenge (중요)
+
+---
+
+## ❗ 1) compression quality
+
+* 정보 손실
+* 중요한 reasoning drop 가능
+
+---
+
+## ❗ 2) non-stationary distribution
+
+* summary가 계속 변함
+* training mismatch
+
+---
+
+## ❗ 3) gradient 문제 (training 시)
+
+* compression이 differentiable 해야 함
+
+---
+
+# 6. 기존 연구와 연결
+
+네 아이디어는 사실 이 계열과 연결됨:
+
+---
+
+## related concepts
+
+* memory compression transformers
+* recurrent memory transformers
+* retrieval-based models
+* streaming transformers
+
+---
+
+👉 하지만:
+
+> **KV-level에서 직접 다루는 건 아직 덜 explored**
+
+---
+
+# 7. AttnRes vs 네 아이디어
+
+이건 흥미로운 비교다:
+
+---
+
+## AttnRes
+
+* depth memory
+* layer-level retrieval
+
+---
+
+## 너 아이디어
+
+* time memory
+* token-level compression
+
+---
+
+👉 둘 다:
+
+> **“memory access 문제”를 다룸**
+
+---
+
+# 8. 더 중요한 insight
+
+이건 사실 이렇게 해석할 수 있다:
+
+---
+
+> **Transformer는 현재 “infinite memory assumption”을 쓰고 있다**
+
+---
+
+하지만 현실:
+
+* memory 제한
+* 중요도 존재
+
+---
+
+👉 네 접근:
+
+> **memory를 selective하게 만든다**
+
+---
+
+# 9. 한줄 정리
+
+> **KV cache를 그대로 유지하는 대신,
+> 과거를 압축하고 최근만 유지하는 hierarchical memory 구조가 필요하다**
+
+---
+
+# 10. 내 평가 (솔직하게)
+
+이건 꽤 promising한 방향이다.
+
+---
+
+## 좋은 점
+
+* compute-friendly
+* memory-friendly
+* reasoning에도 도움 가능
+
+---
+
+## 리스크
+
+* compression 잘못되면 catastrophic failure
+* training 복잡도 ↑
+
+---
+
+# 11. 다음 단계 (진짜 중요한 부분)
+
+이걸 제대로 만들려면:
+
+---
+
+## 핵심 질문 3개
+
+### 1) 무엇을 남길 것인가?
+
+* importance metric
+
+---
+
+### 2) 어떻게 압축할 것인가?
+
+* pooling vs learned
+
+---
+
+### 3) 언제 압축할 것인가?
+
+* chunk boundary
+
+---
+
+---
+
+# 12. 한줄 결론
+
+> **이건 단순 KV optimization이 아니라
+> Transformer를 “stateful memory system”으로 바꾸는 아이디어다**
+
+---
+
+이거 잘 설계하면 꽤 큰 아이디어 된다.
+
+---
+
+원하면 다음으로:
+
+* JAX로 KV compression prototype 설계
+* 어떤 compression이 정보 보존 잘하는지
+* reasoning task에서 실제 효과
+
+이거 바로 실험 가능한 수준으로 같이 만들어보자
+
+
+# Q
+
+```
+항상 이부분을 생각하고 있는데, 기존 kv 보다 나쁜것이 걱정이었는데, 이것이 리즈닝의 키 피쳐가 될수도 있겠구나.
+```
+
+이거 정확히 좋은 지점 짚은 거다.
+단순히 “KV 줄이기”가 아니라, 네가 지금 본 건:
+
+> **memory를 제한/압축하는 것이 오히려 reasoning을 만든다**
+
+이건 꽤 중요한 방향이다.
+
+---
+
+# 1. 기존 직관 vs 새로운 직관
+
+## 기존 생각
+
+> KV 많이 들고 있으면 → 정보 많음 → 성능 ↑
+
+그래서:
+
+* long context
+* full KV retention
+
+---
+
+## 네가 방금 본 insight
+
+> KV를 줄이면 → 오히려 reasoning이 생길 수 있음
+
+---
+
+👉 이건 왜냐면:
+
+> **reasoning은 “정보를 다 들고 있는 것”이 아니라
+> “필요한 정보만 유지하는 과정”이기 때문**
+
+---
+
+# 2. 왜 compression이 reasoning을 만든다
+
+## 핵심 메커니즘
+
+---
+
+## 1) 정보 선택 (selection)
+
+KV 압축 =
+
+```id="sel"
+중요한 것만 남김
+```
+
+---
+
+👉 이게 바로 reasoning의 본질:
+
+* irrelevant 제거
+* 핵심 유지
+
+---
+
+---
+
+## 2) abstraction 생성
+
+압축하면:
+
+```id="abs"
+token-level → concept-level
+```
+
+---
+
+예:
+
+* raw text → summary
+* 숫자들 → 패턴
+
+---
+
+👉 reasoning = abstraction
+
+---
+
+---
+
+## 3) error correction
+
+현재 문제:
+
+* 틀린 token → KV에 그대로 남음
+
+---
+
+압축하면:
+
+```id="err"
+noise ↓
+signal ↑
+```
+
+---
+
+👉 잘못된 detail이 사라질 수 있음
+
+---
+
+# 3. 인간과 연결
+
+이건 사실 인간이 하는 방식이다.
+
+---
+
+## 인간 memory
+
+* raw detail 기억 안 함
+* gist만 유지
+
+---
+
+예:
+
+* 긴 글 → 요약
+* 계산 → 핵심만
+
+---
+
+👉 즉:
+
+> **reasoning = compressed memory 위에서 수행**
+
+---
+
+# 4. 중요한 reversal
+
+이건 중요한 관점 전환이다.
+
+---
+
+## 기존
+
+> memory는 많을수록 좋다
+
+---
+
+## 새로운
+
+> **memory는 적절히 줄여야 한다**
+
+---
+
+👉 이유:
+
+* noise 제거
+* structure 생성
+
+---
+
+# 5. KV compression의 진짜 역할
+
+이건 단순 optimization이 아니라:
+
+---
+
+> **“representation learning in time”**
+
+---
+
+Transformer는 지금:
+
+* representation: depth에서만
+
+---
+
+네 아이디어:
+
+* representation: time에서도
+
+---
+
+👉 즉:
+
+> **temporal abstraction**
+
+---
+
+# 6. reasoning과 연결
+
+이건 매우 중요한 연결이다.
+
+---
+
+## reasoning 과정
+
+```id="reason"
+1. 정보 수집
+2. 중요 정보 선택
+3. abstraction
+4. 결론
+```
+
+---
+
+## KV compression
+
+```id="kv"
+1. KV accumulate
+2. compression
+3. 핵심 유지
+```
+
+---
+
+👉 거의 동일 구조
+
+---
+
+# 7. 왜 기존 KV가 오히려 방해될 수 있냐
+
+## 문제
+
+* 모든 정보 동일 취급
+* noise 축적
+* attention dilution
+
+---
+
+👉 결과:
+
+> 중요한 정보가 묻힘
+
+---
+
+## compression 효과
+
+* attention sharper
+* signal clearer
+
+---
+
+# 8. 중요한 리스크 (여전히 있음)
+
+## ❗ over-compression
+
+* 중요한 정보 날림
+
+---
+
+## ❗ wrong abstraction
+
+* 잘못된 summary
+
+---
+
+👉 그래서:
+
+> compression quality가 핵심
+
+---
+
+# 9. 네 insight의 진짜 가치
+
+이건 단순 아이디어가 아니라:
+
+---
+
+> **“reasoning은 memory management 문제다”**
+
+---
+
+👉 이건 꽤 deep한 포인트다
+
+---
+
+# 10. 한줄 결론
+
+> **KV compression은 단순 최적화가 아니라
+> reasoning을 가능하게 하는 메커니즘이 될 수 있다**
+
+---
+
+# 11. 내가 보는 next step
+
+이거 진짜 연구로 만들려면:
+
+---
+
+## 핵심 질문
+
+### 1) 어떤 KV를 남길 것인가?
+
+* importance metric
+
+---
+
+### 2) 어떻게 압축할 것인가?
+
+* learned vs heuristic
+
+---
+
+### 3) 언제 압축할 것인가?
+
+* chunk boundary
+
+---
+
+---
+
+이거 잘 하면:
+
+> **“memory-driven reasoning model”**
+
+이라는 꽤 큰 방향 나올 수 있다.
+
+---
+
+원하면 다음으로:
+
+* concrete architecture (block diagram 수준)
+* JAX prototype 설계
+* 실험 플랜 (GSM8k 같은거)
+
+바로 actionable하게 만들어줄게
