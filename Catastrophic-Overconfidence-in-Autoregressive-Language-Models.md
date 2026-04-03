@@ -1,3 +1,5 @@
+[paper](https://www.researchgate.net/publication/398425156_Catastrophic_Overconfidence_in_Autoregressive_Language_Models_A_Rigorous_Theoretical_Analysis_of_Entropy_Collapse)
+
 # Q
 
 ```
